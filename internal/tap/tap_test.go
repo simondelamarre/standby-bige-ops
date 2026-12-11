@@ -189,6 +189,130 @@ func TestProxyForwardsIgnoredRequestsWithoutMovingTheActivityClock(t *testing.T)
 	}
 }
 
+func TestProxyCountsOnlyRequestsCarryingTheSessionCookie(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-App-Path", r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer app.Close()
+	target, err := url.Parse(app.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule, err := ParseIgnoreRule("GET:/api/admin/workspace/*/queue-status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	tp := New(3000, app.URL+"/health")
+	tp.Now = func() time.Time { return now }
+	tp.ActivityCookies = []string{"tc-auth-token"}
+	var anonymous, ignored, counted []string
+	tp.OnAnonymous = func(req *http.Request) { anonymous = append(anonymous, req.URL.Path) }
+	tp.OnIgnore = func(_ IgnoreRule, req *http.Request) { ignored = append(ignored, req.URL.Path) }
+	tp.OnActivity = func(req *http.Request) { counted = append(counted, req.URL.Path) }
+	proxy := httptest.NewServer(tp.Proxy(target, []IgnoreRule{rule}))
+	defer proxy.Close()
+
+	get := func(path string, cookies ...*http.Cookie) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, proxy.URL+path, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("X-App-Path") != path {
+			t.Fatalf("%s was not forwarded: status=%d path=%q", path, resp.StatusCode, resp.Header.Get("X-App-Path"))
+		}
+	}
+
+	// A scanner: forwarded, never counted.
+	get("/.env")
+	get("/wp-config.php", &http.Cookie{Name: "other", Value: "x"})
+	get("/config.yml", &http.Cookie{Name: "tc-auth-token", Value: ""})
+	if !tp.last.IsZero() || tp.anonymousRequests != 3 || len(anonymous) != 3 || len(counted) != 0 {
+		t.Fatalf("anonymous requests changed activity: last=%v anonymous=%d log=%v counted=%v", tp.last, tp.anonymousRequests, anonymous, counted)
+	}
+
+	// Ignore rules still win over the cookie: a logged-in poll stays technical.
+	session := &http.Cookie{Name: "tc-auth-token", Value: "abc"}
+	get("/api/admin/workspace/acme/queue-status", session)
+	if !tp.last.IsZero() || tp.ignoredRequests != 1 || len(ignored) != 1 || tp.anonymousRequests != 3 {
+		t.Fatalf("ignored request with cookie changed activity: last=%v ignored=%d anonymous=%d", tp.last, tp.ignoredRequests, tp.anonymousRequests)
+	}
+
+	// A logged-in user: counted.
+	get("/dashboard", &http.Cookie{Name: "theme", Value: "dark"}, session)
+	if !tp.last.Equal(now) || len(counted) != 1 || counted[0] != "/dashboard" {
+		t.Fatalf("session request did not count as activity: last=%v counted=%v", tp.last, counted)
+	}
+
+	srv := httptest.NewServer(tp.Handler())
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/activity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body["anonymous_requests"] != float64(3) || body["ignored_requests"] != float64(1) {
+		t.Fatalf("activity body = %v", body)
+	}
+}
+
+func TestProxyWithoutActivityCookieCountsEveryRequest(t *testing.T) {
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer app.Close()
+	target, _ := url.Parse(app.URL)
+	now := time.Unix(1_800_000_000, 0)
+	tp := New(3000, app.URL+"/health")
+	tp.Now = func() time.Time { return now }
+	proxy := httptest.NewServer(tp.Proxy(target, nil))
+	defer proxy.Close()
+	resp, err := http.Get(proxy.URL + "/.env")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if !tp.last.Equal(now) || tp.anonymousRequests != 0 {
+		t.Fatalf("default proxy changed behaviour: last=%v anonymous=%d", tp.last, tp.anonymousRequests)
+	}
+	srv := httptest.NewServer(tp.Handler())
+	defer srv.Close()
+	resp, err = http.Get(srv.URL + "/activity")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["anonymous_requests"]; ok {
+		t.Fatalf("anonymous_requests must be omitted when zero: %v", body)
+	}
+}
+
+func TestValidCookieName(t *testing.T) {
+	for _, good := range []string{"tc-auth-token", "__Host-session", "a", strings.Repeat("x", 64)} {
+		if !ValidCookieName(good) {
+			t.Fatalf("ValidCookieName(%q) = false", good)
+		}
+	}
+	for _, bad := range []string{"", "a b", "a=b", "a;b", "é", strings.Repeat("x", 65)} {
+		if ValidCookieName(bad) {
+			t.Fatalf("ValidCookieName(%q) = true", bad)
+		}
+	}
+}
+
 func TestIgnoreRuleValidationAndMatching(t *testing.T) {
 	for _, bad := range []string{"", "/health", "GET:health", "GET:/**"} {
 		if _, err := ParseIgnoreRule(bad); err == nil {

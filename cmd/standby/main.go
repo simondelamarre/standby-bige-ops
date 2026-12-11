@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -248,6 +249,8 @@ func runTap(args []string) error {
 	ignoreConnectionsAfter := fs.Duration("ignore-connections-after", 0, "ignore one continuously-open app connection after this delay (0: never; useful for WebSockets)")
 	var ignoreRequests stringListFlag
 	fs.Var(&ignoreRequests, "ignore-request", "proxy request that does not count as activity, METHOD:/path/* (repeatable)")
+	var activityCookies stringListFlag
+	fs.Var(&activityCookies, "activity-cookie", "proxy requests count as activity only when they carry this session cookie (repeatable: any of them)")
 	refused := fs.Duration("exit-when-refused", 3*time.Minute, "leave when the app port refuses loopback connections for this long, so Docker restarts the tap on the app's current network (0: never)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -260,6 +263,14 @@ func runTap(args []string) error {
 	}
 	if len(ignoreRequests) > 0 && *proxyListen == "" {
 		return errors.New("--ignore-request requires --proxy-listen")
+	}
+	if len(activityCookies) > 0 && *proxyListen == "" {
+		return errors.New("--activity-cookie requires --proxy-listen")
+	}
+	for _, name := range activityCookies {
+		if !tap.ValidCookieName(name) {
+			return fmt.Errorf("invalid --activity-cookie %q: expected a cookie name of at most 64 token characters", name)
+		}
 	}
 	if *proxyListen != "" && *proxyListen == *listen {
 		return errors.New("--proxy-listen and --listen must be different")
@@ -281,6 +292,8 @@ func runTap(args []string) error {
 	t.OnActivity = func(req *http.Request) {
 		log.Info("request counted as activity", "method", req.Method, "path", req.URL.Path)
 	}
+	t.ActivityCookies = activityCookies
+	t.OnAnonymous = anonymousLogger(log, time.Now, time.Minute)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *proxyListen == "" {
@@ -308,7 +321,7 @@ func runTap(args []string) error {
 			}
 		}()
 	}
-	log.Info("tap started", "version", version, "app_port", *port, "proxy_listen", *proxyListen, "ignore_requests", len(rules), "ignore_connections_after", ignoreConnectionsAfter.String())
+	log.Info("tap started", "version", version, "app_port", *port, "proxy_listen", *proxyListen, "ignore_requests", len(rules), "activity_cookies", len(activityCookies), "ignore_connections_after", ignoreConnectionsAfter.String())
 	select {
 	case <-ctx.Done():
 		shutdown(servers)
@@ -316,6 +329,28 @@ func runTap(args []string) error {
 	case err := <-errc:
 		shutdown(servers)
 		return err
+	}
+}
+
+// anonymousLogger summarises requests that carry no activity cookie: internet
+// scanners can send hundreds per minute, so it logs the first one, then at most
+// one line per period with how many were seen since the previous line.
+func anonymousLogger(log *slog.Logger, now func() time.Time, period time.Duration) func(*http.Request) {
+	var mu sync.Mutex
+	var since time.Time
+	skipped := 0
+	return func(req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		at := now()
+		if !since.IsZero() && at.Sub(since) < period {
+			skipped++
+			return
+		}
+		log.Info("request without session cookie not counted as activity",
+			"method", req.Method, "path", req.URL.Path, "not_logged_since_last", skipped)
+		since = at
+		skipped = 0
 	}
 }
 

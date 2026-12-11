@@ -188,6 +188,22 @@ handshake counts once, while the open socket does not keep moving the idle
 clock. The portable form contract is published in
 [`schemas/tap.schema.json`](schemas/tap.schema.json).
 
+A public URL is scanned by robots all day long (`/.env`, `/wp-config.php`…),
+which would keep the idle clock fresh forever. If the app sets a session cookie
+for logged-in users, require it:
+
+```bash
+standby tap --app-port 3001 --proxy-listen :3002 --activity-cookie session
+```
+
+Only requests carrying a non-empty `session` cookie then count as activity; the
+others are still forwarded unchanged and counted in `anonymous_requests` on
+`/activity`. The flag is repeatable (any of the cookies counts), needs
+`--proxy-listen`, and runs after the ignore rules. The cookie value is never
+checked: this is an activity heuristic, not access control. To keep logs
+readable during a scan, the tap logs the first such request and then at most one
+line per minute with the number left out.
+
 ## Make the waiting page yours
 
 No fork, no HTML: a few variables in `page` make the page look like your app.

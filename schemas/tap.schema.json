@@ -56,6 +56,16 @@
         }
       }
     },
+    "activity_cookies": {
+      "type": "array",
+      "default": [],
+      "description": "Session cookie names. When set, only proxied requests carrying one of them with a non-empty value refresh the idle clock; other requests are forwarded and counted as anonymous_requests. Each item maps to one repeatable --activity-cookie NAME flag and requires proxy_listen.",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$"
+      },
+      "examples": [["session"]]
+    },
     "interval": {
       "type": "string",
       "default": "5s",
