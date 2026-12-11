@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/simondelamarre/standby-bige-ops/internal/tap"
 )
 
 func TestTapActivityCookieFlagValidation(t *testing.T) {
@@ -29,7 +31,8 @@ func TestAnonymousLoggerSummarisesScannerBursts(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 	now := time.Unix(1_800_000_000, 0)
-	onAnonymous := anonymousLogger(log, func() time.Time { return now }, time.Minute)
+	describe := (&tap.Tap{ActivityCookies: []string{"tc-auth-token"}}).Describe
+	onAnonymous := anonymousLogger(log, func() time.Time { return now }, time.Minute, describe)
 	for i := 0; i < 321; i++ {
 		onAnonymous(httptest.NewRequest("GET", "/.env", nil))
 	}
@@ -37,9 +40,20 @@ func TestAnonymousLoggerSummarisesScannerBursts(t *testing.T) {
 		t.Fatalf("burst logged %d lines, want 1:\n%s", lines, buf.String())
 	}
 	now = now.Add(time.Minute)
-	onAnonymous(httptest.NewRequest("GET", "/wp-config.php", nil))
+	req := httptest.NewRequest("GET", "/wp-config.php", nil)
+	req.Header.Set("User-Agent", "zgrab/0.x")
+	req.Header.Set("X-Forwarded-For", "198.51.100.77")
+	onAnonymous(req)
 	out := buf.String()
 	if strings.Count(out, "\n") != 2 || !strings.Contains(out, `"not_logged_since_last":320`) || !strings.Contains(out, "/wp-config.php") {
 		t.Fatalf("summary line missing:\n%s", out)
+	}
+	for _, want := range []string{`"user_agent":"zgrab/0.x"`, `"client":"198.51.100.0/24"`, `"cookie":"none"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("anonymous line lacks %s:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "198.51.100.77") {
+		t.Fatalf("full client address logged:\n%s", out)
 	}
 }

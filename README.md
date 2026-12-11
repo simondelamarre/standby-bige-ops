@@ -204,6 +204,16 @@ checked: this is an activity heuristic, not access control. To keep logs
 readable during a scan, the tap logs the first such request and then at most one
 line per minute with the number left out.
 
+Each line the tap logs for a request (counted, ignored or anonymous) also says
+who sent it, so an operator can tell a person from a robot without logging
+personal data in full: `host` (the name asked for), `user_agent`, `client` (the
+address the load balancer saw, cut to its /24 in IPv4 or /48 in IPv6),
+`referer` (its origin only, never a path or query) and `cookie` (`session`,
+`present` or `none`; cookie values are never read). The client is the last
+`X-Forwarded-For` entry, the one the load balancer appends; earlier entries
+come from the client and can be forged. Fields are cut to 200 characters and
+control characters are dropped.
+
 ## Make the waiting page yours
 
 No fork, no HTML: a few variables in `page` make the page look like your app.

@@ -286,14 +286,18 @@ func runTap(args []string) error {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	t := tap.New(*port, fmt.Sprintf("http://127.0.0.1:%d%s", *port, *health))
 	t.IgnoreConnectionsAfter = *ignoreConnectionsAfter
+	// Each line says who sent the request (host, user agent, client network,
+	// referer origin, cookie kind) so an operator can tell a person from a robot.
 	t.OnIgnore = func(rule tap.IgnoreRule, req *http.Request) {
-		log.Info("request ignored for activity", "rule", rule.String(), "method", req.Method, "path", req.URL.Path)
+		log.Info("request ignored for activity",
+			append([]any{"rule", rule.String(), "method", req.Method, "path", req.URL.Path}, t.Describe(req).LogAttrs()...)...)
 	}
 	t.OnActivity = func(req *http.Request) {
-		log.Info("request counted as activity", "method", req.Method, "path", req.URL.Path)
+		log.Info("request counted as activity",
+			append([]any{"method", req.Method, "path", req.URL.Path}, t.Describe(req).LogAttrs()...)...)
 	}
 	t.ActivityCookies = activityCookies
-	t.OnAnonymous = anonymousLogger(log, time.Now, time.Minute)
+	t.OnAnonymous = anonymousLogger(log, time.Now, time.Minute, t.Describe)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *proxyListen == "" {
@@ -335,7 +339,7 @@ func runTap(args []string) error {
 // anonymousLogger summarises requests that carry no activity cookie: internet
 // scanners can send hundreds per minute, so it logs the first one, then at most
 // one line per period with how many were seen since the previous line.
-func anonymousLogger(log *slog.Logger, now func() time.Time, period time.Duration) func(*http.Request) {
+func anonymousLogger(log *slog.Logger, now func() time.Time, period time.Duration, describe func(*http.Request) tap.Visitor) func(*http.Request) {
 	var mu sync.Mutex
 	var since time.Time
 	skipped := 0
@@ -347,8 +351,11 @@ func anonymousLogger(log *slog.Logger, now func() time.Time, period time.Duratio
 			skipped++
 			return
 		}
-		log.Info("request without session cookie not counted as activity",
-			"method", req.Method, "path", req.URL.Path, "not_logged_since_last", skipped)
+		attrs := []any{"method", req.Method, "path", req.URL.Path, "not_logged_since_last", skipped}
+		if describe != nil {
+			attrs = append(attrs, describe(req).LogAttrs()...)
+		}
+		log.Info("request without session cookie not counted as activity", attrs...)
 		since = at
 		skipped = 0
 	}
