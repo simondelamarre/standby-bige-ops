@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,11 +15,13 @@ import (
 
 	"github.com/simondelamarre/standby-bige-ops/internal/config"
 	"github.com/simondelamarre/standby-bige-ops/internal/controller"
+	"github.com/simondelamarre/standby-bige-ops/internal/store"
 )
 
 type fakeCtrl struct {
 	status  controller.Status
 	wakes   []string
+	who     []store.Wake
 	healthy bool
 }
 
@@ -26,6 +30,10 @@ func (f *fakeCtrl) Healthy() bool             { return f.healthy }
 func (f *fakeCtrl) RequestWake(reason string) bool {
 	f.wakes = append(f.wakes, reason)
 	return true
+}
+func (f *fakeCtrl) RequestWakeFrom(reason string, who store.Wake) bool {
+	f.who = append(f.who, who)
+	return f.RequestWake(reason)
 }
 
 func newServer(t *testing.T, mutate func(*config.Config)) (*Server, *fakeCtrl) {
@@ -396,5 +404,53 @@ func TestTheExampleTemplateRenders(t *testing.T) {
 	}
 	if out := get(s.Traffic(), "/", "text/html").Body.String(); !strings.Contains(out, `data-standby="progress"`) {
 		t.Fatalf("example lost its progress hook:\n%s", out)
+	}
+}
+
+// A wake nobody expected must be traceable: the guardian keeps and logs who
+// sent the request, cut to what tells a person from a robot or an open tab.
+func TestAWakeRequestKeepsAndLogsWhoSentIt(t *testing.T) {
+	s, ctrl := newServer(t, nil)
+	var out bytes.Buffer
+	s.Log = slog.New(slog.NewJSONHandler(&out, nil))
+	req := httptest.NewRequest(http.MethodPost, "/_standby/visit", strings.NewReader(url.Values{"token": {s.token()}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/131.0")
+	req.Header.Set("Referer", "https://outscale.example.com/app/projects?id=secret")
+	req.Header.Set("X-Forwarded-For", "203.0.113.77")
+	req.Host = "outscale.example.com"
+	rec := httptest.NewRecorder()
+	s.Traffic().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("code %d", rec.Code)
+	}
+	want := store.Wake{
+		Host: "outscale.example.com", UserAgent: "Mozilla/5.0 (X11; Linux x86_64) HeadlessChrome/131.0",
+		Client: "203.0.113.0/24", Referer: "https://outscale.example.com",
+	}
+	if len(ctrl.who) != 1 || ctrl.who[0] != want {
+		t.Fatalf("who = %+v, want %+v", ctrl.who, want)
+	}
+	line := out.String()
+	for _, part := range []string{`"msg":"wake requested"`, `"reason":"visit"`, `"started":true`, `"client":"203.0.113.0/24"`, `HeadlessChrome`} {
+		if !strings.Contains(line, part) {
+			t.Fatalf("log %q lacks %s", line, part)
+		}
+	}
+	if strings.Contains(line, "secret") || strings.Contains(line, "203.0.113.77") {
+		t.Fatalf("log keeps more than the network and the origin: %q", line)
+	}
+}
+
+// A request with an expired page starts nothing but is still logged.
+func TestARefusedWakeRequestIsLoggedToo(t *testing.T) {
+	s, ctrl := newServer(t, nil)
+	var out bytes.Buffer
+	s.Log = slog.New(slog.NewJSONHandler(&out, nil))
+	if code := postToken(s.Traffic(), "/_standby/visit", "forged"); code != http.StatusForbidden || len(ctrl.wakes) != 0 {
+		t.Fatalf("code %d, wakes %v", code, ctrl.wakes)
+	}
+	if !strings.Contains(out.String(), `"refused":"expired page"`) || !strings.Contains(out.String(), `"started":false`) {
+		t.Fatalf("log %q", out.String())
 	}
 }

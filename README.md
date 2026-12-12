@@ -214,6 +214,15 @@ address the load balancer saw, cut to its /24 in IPv4 or /48 in IPv6),
 come from the client and can be forged. Fields are cut to 200 characters and
 control characters are dropped.
 
+The guardian does the same for wake requests. Each visit or button press that
+asks for a wake logs `wake requested` with its `reason`, whether it `started` a
+wake (an awake stack or a reached cap starts nothing), why it was `refused` (an
+expired page) and the same visitor fields. Every wake started, scheduled ones
+included, is also kept in the state file (`state` in the config, under
+`/var/lib/standby` in the container) with its time, reason and sender. The last
+50 are kept, so the history survives a new guardian container, unlike its log:
+a stack woken without reason can be traced to an open tab, a robot or a person.
+
 ## Make the waiting page yours
 
 No fork, no HTML: a few variables in `page` make the page look like your app.

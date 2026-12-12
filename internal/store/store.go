@@ -16,12 +16,31 @@ import (
 
 const keepResumes = 5
 
+// keepWakes bounds the wake history: enough to see a pattern over a few days.
+const keepWakes = 50
+
+// Wake is one wake the guardian started and who asked for it. A visit or a
+// button press keeps the visitor as the tap logs it (client network, user
+// agent, referer origin, host), so an operator can tell a person from a robot
+// or a forgotten tab; a scheduled wake has none.
+type Wake struct {
+	At        time.Time `json:"at"`
+	Reason    string    `json:"reason"`
+	Host      string    `json:"host,omitempty"`
+	UserAgent string    `json:"user_agent,omitempty"`
+	Client    string    `json:"client,omitempty"`
+	Referer   string    `json:"referer,omitempty"`
+}
+
 type Data struct {
 	ResumeSeconds []float64 `json:"resume_seconds"`
 	WakeDay       string    `json:"wake_day"`
 	WakesToday    int       `json:"wakes_today"`
 	Month         string    `json:"month"`
 	AwakeSeconds  float64   `json:"awake_seconds"`
+	// Wakes are the last wakes, oldest first. The file survives the guardian
+	// container, unlike its log.
+	Wakes []Wake `json:"wakes,omitempty"`
 }
 
 // Store is not safe for concurrent use; the controller serialises access.
@@ -68,6 +87,14 @@ func (s *Store) Save() error {
 		return err
 	}
 	return os.Rename(tmp.Name(), s.path)
+}
+
+// AddWake keeps a wake in the history, dropping the oldest beyond keepWakes.
+func (s *Store) AddWake(w Wake) {
+	s.Wakes = append(s.Wakes, w)
+	if n := len(s.Wakes); n > keepWakes {
+		s.Wakes = s.Wakes[n-keepWakes:]
+	}
 }
 
 func (s *Store) AddResume(seconds float64) {
