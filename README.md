@@ -239,14 +239,36 @@ No fork, no HTML: a few variables in `page` make the page look like your app.
   about energy and resources, or set `show_reason` to false to hide it.
 - `title` and `message` replace the default texts entirely.
 
-Free HTML is not offered on purpose: the page is served on your app's own
-domain, and a template would open the door to scripts there.
-
 See it before deploying, with a simulated wake-up and no machine:
 
 ```bash
 standby preview --config examples/preview/config.json
 ```
+
+### Your own HTML
+
+For a page designed to the pixel, `page.template` names an HTML file next to the
+configuration. It replaces the built-in page, with its own `<style>` and
+`<script>`, and keeps every value above: `{{.Title}}`, `{{.Message}}`,
+`{{.Colors.Primary}}`, `{{.LogoURL}}`… It must print `{{.Runtime}}` in its
+`<head>`: that line asks for the wake and follows the progress. Mark an element
+`data-standby="progress"` and its width follows the wake-up; listen to
+`standby:update` for every status. The full list of variables, hooks and events
+is in [`docs/page-template.md`](docs/page-template.md), and
+[`examples/template`](examples/template) is a working page.
+
+```bash
+standby preview --config examples/template/config.json
+```
+
+The preview reads the template again at every reload: edit, reload, repeat.
+
+The page is served on your app's own domain, so the guardian keeps it closed:
+every value the template prints is escaped, nothing is taken from the visitor,
+and the page may load nothing from another origin (no CDN, no font service, no
+tracker). Inline images and fonts (`data:`) are allowed. A template that does not
+parse or does not print `{{.Runtime}}` is refused by `standby validate`, before
+it can replace a running page.
 
 ## Why
 

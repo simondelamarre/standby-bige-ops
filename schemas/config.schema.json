@@ -277,6 +277,11 @@
         "show_reason": {
           "type": "boolean",
           "default": true
+        },
+        "template": {
+          "type": "string",
+          "pattern": "^[^.][^/]*\\.html$|^/.*\\.html$",
+          "description": "HTML page template (Go html/template, 256 KiB at most) next to the configuration, replacing the built-in page. It must print {{.Runtime}}. See docs/page-template.md."
         }
       }
     }

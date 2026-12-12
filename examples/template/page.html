@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{{.Title}}</title>
+{{.Runtime}}
+<style>
+  body { background: linear-gradient(160deg, {{.Colors.Background}}, #eef2f7); color: {{.Colors.Text}}; }
+  main { max-width: 560px; }
+  .card { background: #fff; border-radius: 16px; padding: 32px; box-shadow: 0 10px 40px rgba(15, 23, 42, .08); }
+  .track { height: 10px; border-radius: 999px; background: #e5e7eb; overflow: hidden; }
+  .fill { height: 100%; width: 0; background: {{.Colors.Primary}}; transition: width .2s linear; }
+  html[data-standby-phase="ready"] .fill { background: #16a34a; }
+  .steps { font-size: .85rem; opacity: .6; margin-top: 8px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    {{if .LogoURL}}<img class="logo" src="{{.LogoURL}}" alt="{{.AppName}}">{{end}}
+    <h1>{{.Title}}</h1>
+    <p class="message">{{.Message}}</p>
+    <div class="track"><div class="fill" data-standby="progress"></div></div>
+    <p class="status" data-standby="status" role="status" aria-live="polite">{{.T.Starting}}</p>
+    <p class="eta" data-standby="eta"></p>
+    <p class="steps" id="steps"></p>
+    {{if .Button}}<form method="post" action="/_standby/wake"><input type="hidden" name="token" value="{{.Token}}"><button data-standby="wake" type="submit">{{.T.Button}}</button></form>{{end}}
+    {{if .Reason}}<p class="reason"><span>{{.Reason}}</span></p>{{end}}
+    {{if .Contact}}<p class="contact"><a href="{{.Contact}}">{{.T.Contact}}</a></p>{{end}}
+  </div>
+</main>
+<script>
+  // Every status the guardian publishes, while the stack wakes up.
+  document.addEventListener("standby:update", function (e) {
+    var s = e.detail;
+    document.getElementById("steps").textContent =
+      s.phase === "waking" ? "Étape " + Math.min(s.step + 1, s.steps) + " sur " + s.steps : "";
+  });
+</script>
+</body>
+</html>
