@@ -188,6 +188,32 @@ handshake counts once, while the open socket does not keep moving the idle
 clock. The portable form contract is published in
 [`schemas/tap.schema.json`](schemas/tap.schema.json).
 
+A public URL is scanned by robots all day long (`/.env`, `/wp-config.php`…),
+which would keep the idle clock fresh forever. If the app sets a session cookie
+for logged-in users, require it:
+
+```bash
+standby tap --app-port 3001 --proxy-listen :3002 --activity-cookie session
+```
+
+Only requests carrying a non-empty `session` cookie then count as activity; the
+others are still forwarded unchanged and counted in `anonymous_requests` on
+`/activity`. The flag is repeatable (any of the cookies counts), needs
+`--proxy-listen`, and runs after the ignore rules. The cookie value is never
+checked: this is an activity heuristic, not access control. To keep logs
+readable during a scan, the tap logs the first such request and then at most one
+line per minute with the number left out.
+
+Each line the tap logs for a request (counted, ignored or anonymous) also says
+who sent it, so an operator can tell a person from a robot without logging
+personal data in full: `host` (the name asked for), `user_agent`, `client` (the
+address the load balancer saw, cut to its /24 in IPv4 or /48 in IPv6),
+`referer` (its origin only, never a path or query) and `cookie` (`session`,
+`present` or `none`; cookie values are never read). The client is the last
+`X-Forwarded-For` entry, the one the load balancer appends; earlier entries
+come from the client and can be forged. Fields are cut to 200 characters and
+control characters are dropped.
+
 ## Make the waiting page yours
 
 No fork, no HTML: a few variables in `page` make the page look like your app.
@@ -213,14 +239,36 @@ No fork, no HTML: a few variables in `page` make the page look like your app.
   about energy and resources, or set `show_reason` to false to hide it.
 - `title` and `message` replace the default texts entirely.
 
-Free HTML is not offered on purpose: the page is served on your app's own
-domain, and a template would open the door to scripts there.
-
 See it before deploying, with a simulated wake-up and no machine:
 
 ```bash
 standby preview --config examples/preview/config.json
 ```
+
+### Your own HTML
+
+For a page designed to the pixel, `page.template` names an HTML file next to the
+configuration. It replaces the built-in page, with its own `<style>` and
+`<script>`, and keeps every value above: `{{.Title}}`, `{{.Message}}`,
+`{{.Colors.Primary}}`, `{{.LogoURL}}`… It must print `{{.Runtime}}` in its
+`<head>`: that line asks for the wake and follows the progress. Mark an element
+`data-standby="progress"` and its width follows the wake-up; listen to
+`standby:update` for every status. The full list of variables, hooks and events
+is in [`docs/page-template.md`](docs/page-template.md), and
+[`examples/template`](examples/template) is a working page.
+
+```bash
+standby preview --config examples/template/config.json
+```
+
+The preview reads the template again at every reload: edit, reload, repeat.
+
+The page is served on your app's own domain, so the guardian keeps it closed:
+every value the template prints is escaped, nothing is taken from the visitor,
+and the page may load nothing from another origin (no CDN, no font service, no
+tracker). Inline images and fonts (`data:`) are allowed. A template that does not
+parse or does not print `{{.Runtime}}` is refused by `standby validate`, before
+it can replace a running page.
 
 ## Why
 

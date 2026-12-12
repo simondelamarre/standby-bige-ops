@@ -1,6 +1,7 @@
 // Package tap runs next to the app and tells the guardian when meaningful
 // traffic last reached it. The legacy TCP mode stays outside the request path;
-// proxy mode forwards HTTP traffic and can ignore explicit technical routes.
+// proxy mode forwards HTTP traffic, can ignore explicit technical routes and can
+// require a session cookie before a request counts as activity.
 //
 // It counts established inbound TCP connections on the app port from
 // /proc/net/tcp and /proc/net/tcp6, ignoring loopback peers. It also answers
@@ -53,14 +54,25 @@ type Tap struct {
 	// OnActivity receives requests that the proxy counts as activity. It is
 	// intended for structured operational logs and must not mutate the request.
 	OnActivity func(*http.Request)
+	// ActivityCookies, when set, makes a proxied request count as activity only
+	// if it carries one of these cookies with a non-empty value. Requests without
+	// it (internet scanners, bots, anonymous visitors) are still forwarded to the
+	// app unchanged. This is an activity heuristic, not an access control: the
+	// cookie value is never checked.
+	ActivityCookies []string
+	// OnAnonymous receives requests that the proxy forwards without counting
+	// them because they carry none of ActivityCookies. Scanners can send many of
+	// them: callers should aggregate rather than log each one.
+	OnAnonymous func(*http.Request)
 
-	client          *http.Client
-	mu              sync.Mutex
-	last            time.Time
-	conns           int
-	ignored         int
-	ignoredRequests int
-	seen            map[string]time.Time
+	client            *http.Client
+	mu                sync.Mutex
+	last              time.Time
+	conns             int
+	ignored           int
+	ignoredRequests   int
+	anonymousRequests int
+	seen              map[string]time.Time
 }
 
 // IgnoreRule excludes matching proxy requests from the activity clock. Path is
@@ -89,6 +101,23 @@ func ParseIgnoreRule(value string) (IgnoreRule, error) {
 }
 
 func (r IgnoreRule) String() string { return r.Method + ":" + r.Path }
+
+// ValidCookieName reports whether name is an RFC 6265 cookie-name token of at
+// most 64 characters.
+func ValidCookieName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for _, c := range name {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", c):
+		default:
+			return false
+		}
+	}
+	return true
+}
 
 func (r IgnoreRule) matches(req *http.Request) bool {
 	if r.Method != "*" && r.Method != req.Method {
@@ -125,8 +154,23 @@ func (t *Tap) RecordActivity() {
 	t.mu.Unlock()
 }
 
-// Proxy forwards every request to the local app. Matching rules affect only
-// the idle clock: they never block or rewrite application traffic.
+// hasActivityCookie reports whether req carries one of ActivityCookies; it is
+// always true when no cookie is required.
+func (t *Tap) hasActivityCookie(req *http.Request) bool {
+	if len(t.ActivityCookies) == 0 {
+		return true
+	}
+	for _, name := range t.ActivityCookies {
+		if c, err := req.Cookie(name); err == nil && c.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// Proxy forwards every request to the local app. Matching rules and the
+// optional session cookie affect only the idle clock: they never block or
+// rewrite application traffic.
 func (t *Tap) Proxy(target *url.URL, rules []IgnoreRule) http.Handler {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -139,6 +183,16 @@ func (t *Tap) Proxy(target *url.URL, rules []IgnoreRule) http.Handler {
 			t.mu.Unlock()
 			if t.OnIgnore != nil {
 				t.OnIgnore(rule, req)
+			}
+			proxy.ServeHTTP(w, req)
+			return
+		}
+		if !t.hasActivityCookie(req) {
+			t.mu.Lock()
+			t.anonymousRequests++
+			t.mu.Unlock()
+			if t.OnAnonymous != nil {
+				t.OnAnonymous(req)
 			}
 			proxy.ServeHTTP(w, req)
 			return
@@ -255,6 +309,7 @@ type activity struct {
 	Connections        int   `json:"connections"`
 	IgnoredConnections int   `json:"ignored_connections,omitempty"`
 	IgnoredRequests    int   `json:"ignored_requests,omitempty"`
+	AnonymousRequests  int   `json:"anonymous_requests,omitempty"`
 }
 
 // Handler serves GET /activity for the guardian and GET /health for the load balancer.
@@ -262,7 +317,7 @@ func (t *Tap) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /activity", func(w http.ResponseWriter, _ *http.Request) {
 		t.mu.Lock()
-		a := activity{Connections: t.conns, IgnoredConnections: t.ignored, IgnoredRequests: t.ignoredRequests}
+		a := activity{Connections: t.conns, IgnoredConnections: t.ignored, IgnoredRequests: t.ignoredRequests, AnonymousRequests: t.anonymousRequests}
 		if !t.last.IsZero() {
 			a.LastActiveUnix = t.last.Unix()
 		}

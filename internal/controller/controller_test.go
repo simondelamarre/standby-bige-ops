@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -291,4 +292,64 @@ func TestTheDailyCapCountsDaysInTheScheduleTimeZone(t *testing.T) {
 	if r.ctrl.RequestWake("visit") {
 		t.Fatal("woke twice on the same Paris day")
 	}
+}
+
+// A machine stopped by hand leaves the stack half up: outside the window the
+// rest goes back to sleep after idle_after, it does not run until the next visit.
+func TestAHalfUpStackGoesBackToSleepOutsideTheWindow(t *testing.T) {
+	r := newRig(t, nil, nil)
+	r.fake.Start(context.Background(), []string{"db"})
+	r.mu.Lock()
+	r.actErr = errors.New("app VM stopped") // the tap lives on the stopped app VM
+	r.mu.Unlock()
+	r.tick()
+	if got := r.ctrl.Status().Phase; got != Partial {
+		t.Fatalf("phase = %s, want partial", got)
+	}
+	if !r.ctrl.Healthy() {
+		t.Fatal("a half-up stack must keep serving the waiting page")
+	}
+	r.clock.Add(59 * time.Minute)
+	r.tick()
+	if got := r.ctrl.Status().Phase; got != Partial {
+		t.Fatalf("slept before idle_after: %s", got)
+	}
+	r.clock.Add(2 * time.Minute)
+	r.tick()
+	r.waitPhase(t, Asleep)
+}
+
+// Woken outside the window by a visit, the stack sleeps again after idle_after.
+func TestAVisitOutsideTheWindowSleepsAgainAfterIdle(t *testing.T) {
+	window, err := schedule.Parse("UTC", []string{"mon", "tue", "wed", "thu", "fri"}, []string{"08:00-18:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, nil, window) // Saturday noon: outside
+	if !r.ctrl.RequestWake("visit") {
+		t.Fatal("visit refused")
+	}
+	r.waitPhase(t, Awake)
+	r.traffic(r.clock.Now().Add(5 * time.Minute))
+	r.clock.Add(10 * time.Minute)
+	r.tick()
+	r.clock.Add(56 * time.Minute) // 61 min after the last request
+	r.tick()
+	r.waitPhase(t, Asleep)
+}
+
+// A wake that fails half way must not leave the started machines running.
+func TestAFailedWakeGoesBackToSleepOutsideTheWindow(t *testing.T) {
+	r := newRig(t, nil, nil)
+	r.ctrl.opt.Seq.Probe = func(context.Context, manifest.Probe) error { return errors.New("db never answers") }
+	r.ctrl.opt.Manifest.Waves[0][0].Probe = &manifest.Probe{Kind: "tcp", Target: "db:27017"}
+	if !r.ctrl.RequestWake("visit") {
+		t.Fatal("visit refused")
+	}
+	r.waitPhase(t, Failed)
+	r.tick()
+	r.waitPhase(t, Failed) // the failure stays visible
+	r.clock.Add(61 * time.Minute)
+	r.tick()
+	r.waitPhase(t, Asleep)
 }

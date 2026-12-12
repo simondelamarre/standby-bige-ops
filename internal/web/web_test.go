@@ -309,3 +309,92 @@ func TestReasonCanBeReplacedOrHidden(t *testing.T) {
 		t.Fatal("reason shown although show_reason is false")
 	}
 }
+
+func writeTemplate(t *testing.T, dir, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "page.html"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func templateServer(t *testing.T, body string) (*Server, error) {
+	t.Helper()
+	dir := t.TempDir()
+	writeTemplate(t, dir, body)
+	cfg := config.Default()
+	cfg.Tap.URL = "http://app:9090/activity"
+	cfg.Page.AppName = "Acme"
+	cfg.Page.Template = "page.html"
+	return New(&fakeCtrl{status: controller.Status{Phase: controller.Asleep, Steps: 3, CanWake: true}}, &cfg, dir)
+}
+
+func TestAPageTemplateReplacesThePageAndKeepsTheRuntime(t *testing.T) {
+	s, err := templateServer(t, `<html><head>{{.Runtime}}<style>h1{color:{{.Colors.Primary}}}</style></head>`+
+		`<body><h1>{{.Title}}</h1><div data-standby="progress"></div><script>document.title="x"</script></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := get(s.Traffic(), "/", "text/html")
+	body := rec.Body.String()
+	for _, want := range []string{"<h1>On rallume Acme</h1>", "h1{color:#2563eb}", `id="standby-config"`, `"token":"`, "/_standby/app.js", `<script>document.title="x"</script>`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in:\n%s", want, body)
+		}
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d", rec.Code)
+	}
+	csp := rec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src 'self' 'unsafe-inline'") || !strings.Contains(csp, "connect-src 'self'") || strings.Contains(csp, "https:") {
+		t.Fatalf("template CSP = %q", csp)
+	}
+	// The other endpoints keep the strict policy.
+	if csp := get(s.Traffic(), "/_standby/status", "").Header().Get("Content-Security-Policy"); csp != pageCSP {
+		t.Fatalf("status CSP = %q", csp)
+	}
+}
+
+// Values printed by a template are escaped: an app name cannot inject markup.
+func TestAPageTemplateEscapesItsValues(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplate(t, dir, `<html><head>{{.Runtime}}</head><body><h1>{{.AppName}}</h1><script>var n = {{.AppName}};</script></body></html>`)
+	cfg := config.Default()
+	cfg.Tap.URL = "http://app:9090/activity"
+	cfg.Page.AppName = `</script><img src=x onerror=alert(1)>`
+	cfg.Page.Template = "page.html"
+	s, err := New(&fakeCtrl{status: controller.Status{Phase: controller.Asleep}}, &cfg, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := get(s.Traffic(), "/", "text/html").Body.String()
+	if strings.Contains(body, "<img src=x") || strings.Contains(body, "</script><img") {
+		t.Fatalf("unescaped value:\n%s", body)
+	}
+}
+
+func TestABrokenPageTemplateIsRefusedBeforeTheGuardianRuns(t *testing.T) {
+	cases := map[string]string{
+		"syntax":     `<html>{{.Runtime}}{{if}}</html>`,
+		"no runtime": `<html><body>{{.Title}}</body></html>`,
+		"bad field":  `<html>{{.Runtime}}{{.Nope}}</html>`,
+	}
+	for name, body := range cases {
+		if _, err := templateServer(t, body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestTheExampleTemplateRenders(t *testing.T) {
+	body, err := os.ReadFile("../../examples/template/page.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := templateServer(t, string(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := get(s.Traffic(), "/", "text/html").Body.String(); !strings.Contains(out, `data-standby="progress"`) {
+		t.Fatalf("example lost its progress hook:\n%s", out)
+	}
+}
