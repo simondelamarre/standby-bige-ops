@@ -24,7 +24,7 @@ import (
 	"github.com/simondelamarre/standby-bige-ops/internal/store"
 )
 
-// scheduleRetry spaces the wakes of a stack found stopped inside the window, so a
+// scheduleRetry spaces the scheduled wakes that did not bring the stack up, so a
 // failing wake does not spend the daily cap at every tick.
 const scheduleRetry = 10 * time.Minute
 
@@ -232,7 +232,15 @@ func (c *Controller) runWake() {
 	c.phase = Awake
 	c.readyAt = now
 	c.lastActivity = now
+	c.markWindowAwakeLocked(now)
 	c.opt.Log.Info("stack awake", "seconds", int(took.Seconds()))
+}
+
+// markWindowAwakeLocked notes that the stack was up inside an awake range.
+func (c *Controller) markWindowAwakeLocked(now time.Time) {
+	if c.opt.Window != nil && c.opt.Window.Contains(now) {
+		c.opt.Store.WindowAwakeAt = now.UTC()
+	}
 }
 
 func (c *Controller) startSleepLocked(reason string) {
@@ -318,10 +326,19 @@ func (c *Controller) Tick(ctx context.Context) {
 	}
 	c.phase = observed
 
+	if c.phase == Awake {
+		c.markWindowAwakeLocked(now)
+	}
+
 	switch c.phase {
 	case Asleep, Partial:
+		// The schedule starts the stack when a range opens, and again only if
+		// that wake did not bring it up. Once it has been up in this opening, a
+		// stop is a pause someone wanted: it holds until the next opening or a visit.
+		served := !c.opt.Store.WindowAwakeAt.IsZero() && c.opt.Window != nil &&
+			c.opt.Window.OpenThroughout(c.opt.Store.WindowAwakeAt, now)
 		retry := windowOpened || c.scheduleWakeAt.IsZero() || now.Sub(c.scheduleWakeAt) >= scheduleRetry
-		if inWindow && retry && c.opt.Config.Wake.Schedule {
+		if inWindow && !served && retry && c.opt.Config.Wake.Schedule {
 			if ok, _ := c.canWakeLocked(now); ok {
 				c.scheduleWakeAt = now
 				c.startWakeLocked("schedule", store.Wake{})
