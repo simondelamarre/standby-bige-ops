@@ -52,3 +52,27 @@ func TestParseRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenThroughoutFollowsOneOpeningAcrossAdjacentRanges(t *testing.T) {
+	w, err := Parse("Europe/Paris", []string{"mon", "tue", "wed", "thu", "fri"}, []string{"08:00-14:00", "14:00-18:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paris := w.Location()
+	at := func(day, hour, minute int) time.Time { return time.Date(2026, 12, day, hour, minute, 0, 0, paris) }
+	cases := []struct {
+		from, to time.Time
+		want     bool
+	}{
+		{at(10, 9, 0), at(10, 17, 30), true},  // across 14:00
+		{at(10, 17, 30), at(11, 8, 5), false}, // the night between two openings
+		{at(11, 17, 59), at(14, 8, 0), false}, // Friday to Monday
+		{at(10, 7, 59), at(10, 9, 0), false},  // from before the opening
+		{at(10, 9, 0), at(10, 8, 0), false},   // backwards
+	}
+	for _, c := range cases {
+		if got := w.OpenThroughout(c.from, c.to); got != c.want {
+			t.Errorf("OpenThroughout(%s, %s) = %v", c.from.Format("Mon 15:04"), c.to.Format("Mon 15:04"), got)
+		}
+	}
+}

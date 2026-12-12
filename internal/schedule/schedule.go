@@ -97,6 +97,22 @@ func parseClock(s string) (int, error) {
 // Location is the time zone of the window: days and caps are counted in it.
 func (w *Window) Location() *time.Location { return w.loc }
 
+// OpenThroughout reports whether the window stayed open from from to to, both
+// included: the two instants belong to the same opening of the window. Ranges
+// are set to the minute, so the window is checked minute by minute; openings
+// longer than eight days are not followed.
+func (w *Window) OpenThroughout(from, to time.Time) bool {
+	if to.Before(from) || to.Sub(from) > 8*24*time.Hour {
+		return false
+	}
+	for t := from; t.Before(to); t = t.Add(time.Minute) {
+		if !w.Contains(t) {
+			return false
+		}
+	}
+	return w.Contains(to)
+}
+
 // Contains reports whether t falls inside one of the awake ranges.
 func (w *Window) Contains(t time.Time) bool {
 	lt := t.In(w.loc)
