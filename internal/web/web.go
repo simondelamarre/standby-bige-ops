@@ -29,10 +29,15 @@ import (
 var assets embed.FS
 
 const (
-	maxLogo    = 64 << 10
-	tokenTTL   = 15 * time.Minute
-	pageCSP    = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-	sandboxCSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+	maxLogo     = 64 << 10
+	maxTemplate = 256 << 10
+	tokenTTL    = 15 * time.Minute
+	pageCSP     = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	sandboxCSP  = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+	// A page template written by the operator may hold its own <style> and
+	// <script>. Every value it prints is escaped by html/template and none comes
+	// from the visitor; nothing outside the guardian's origin may load.
+	templateCSP = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
 
 // Controller is what the web layer needs from the controller.
@@ -55,6 +60,11 @@ type Server struct {
 	logoCT string
 	key    []byte
 	Now    func() time.Time
+	// custom replaces the built-in page when page.template is set.
+	custom     *template.Template
+	customPath string
+	// Reload reads the template again at every visit: for `standby preview`.
+	Reload bool
 }
 
 // New prepares the page. logoDir resolves a relative page.logo path.
@@ -87,7 +97,44 @@ func New(ctrl Controller, cfg *config.Config, logoDir string) (*Server, error) {
 			return nil, err
 		}
 	}
+	if cfg.Page.Template != "" {
+		s.customPath = cfg.Page.Template
+		if !strings.HasPrefix(s.customPath, "/") {
+			s.customPath = logoDir + "/" + s.customPath
+		}
+		if s.custom, err = LoadTemplate(s.customPath); err != nil {
+			return nil, err
+		}
+		// A template that cannot render must be caught before the guardian runs.
+		if err := s.custom.Execute(io.Discard, s.data(controller.Status{Phase: controller.Asleep, Steps: 3, CanWake: true})); err != nil {
+			return nil, fmt.Errorf("page.template %s: %w", cfg.Page.Template, err)
+		}
+	}
 	return s, nil
+}
+
+// LoadTemplate parses an operator page template of at most 256 KiB.
+func LoadTemplate(path string) (*template.Template, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxTemplate+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxTemplate {
+		return nil, fmt.Errorf("page template %s is larger than 256 KiB", path)
+	}
+	t, err := template.New("page").Parse(string(b))
+	if err != nil {
+		return nil, fmt.Errorf("page template: %w", err)
+	}
+	if !strings.Contains(string(b), ".Runtime") {
+		return nil, fmt.Errorf("page template %s must print {{.Runtime}}: without it the page neither wakes the stack nor follows the progress", path)
+	}
+	return t, nil
 }
 
 func loadLogo(path string) ([]byte, string, error) {
@@ -202,35 +249,23 @@ func (s *Server) visit(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": st.Phase, "retry_after": retry})
 		return
 	}
-	data := pageData{
-		Lang: s.page.Lang, Title: s.page.Title, Message: s.page.Message, Contact: s.page.Contact,
-		HasLogo: s.logo != nil, ShowETA: s.page.ShowETA, Visit: s.wake.OnVisit, T: s.text,
-		Setup: s.setup,
-	}
-	name := s.page.AppName
-	if data.Title == "" {
-		data.Title = s.text.DefaultTitle
-		if name != "" {
-			data.Title = fmt.Sprintf(s.text.NamedTitle, name)
-		}
-	}
-	if data.Message == "" {
-		data.Message = s.text.DefaultMessage
-		if name != "" {
-			data.Message = fmt.Sprintf(s.text.NamedMessage, name)
-		}
-	}
-	if s.page.ShowReason {
-		data.Reason = s.page.Reason
-		if data.Reason == "" {
-			data.Reason = s.text.DefaultReason
-		}
-	}
-	data.Button = s.wake.Button
-	if s.wake.Button || s.wake.OnVisit {
-		data.Token = s.token()
-	}
+	data := s.data(st)
 	var buf bytes.Buffer
+	if custom := s.template(); custom != nil {
+		if err := custom.Execute(&buf, data); err == nil {
+			w.Header().Set("Content-Security-Policy", templateCSP)
+		} else {
+			// Never leave visitors without a page: fall back to the built-in one.
+			buf.Reset()
+			custom = nil
+		}
+		if custom != nil {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write(buf.Bytes())
+			return
+		}
+	}
 	if err := s.tmpl.Execute(&buf, data); err != nil {
 		http.Error(w, "standby page unavailable", http.StatusInternalServerError)
 		return
@@ -293,13 +328,88 @@ func (s *Server) validToken(tok string) bool {
 	return age >= 0 && age <= tokenTTL
 }
 
+// template returns the operator template, read again when Reload is set.
+func (s *Server) template() *template.Template {
+	if s.custom == nil || !s.Reload {
+		return s.custom
+	}
+	if t, err := LoadTemplate(s.customPath); err == nil {
+		return t
+	}
+	return s.custom
+}
+
+// data is what both the built-in page and an operator template print.
+func (s *Server) data(st controller.Status) pageData {
+	data := pageData{
+		Lang: s.page.Lang, Title: s.page.Title, Message: s.page.Message, Contact: s.page.Contact,
+		AppName: s.page.AppName, HasLogo: s.logo != nil, ShowETA: s.page.ShowETA, Visit: s.wake.OnVisit,
+		T: s.text, Setup: s.setup, Phase: string(st.Phase),
+		Colors: colors{Primary: s.page.Primary, Background: s.page.Background, Text: s.page.Text},
+	}
+	if data.HasLogo {
+		data.LogoURL = "/_standby/logo"
+	}
+	name := s.page.AppName
+	if data.Title == "" {
+		data.Title = s.text.DefaultTitle
+		if name != "" {
+			data.Title = fmt.Sprintf(s.text.NamedTitle, name)
+		}
+	}
+	if data.Message == "" {
+		data.Message = s.text.DefaultMessage
+		if name != "" {
+			data.Message = fmt.Sprintf(s.text.NamedMessage, name)
+		}
+	}
+	if s.page.ShowReason {
+		data.Reason = s.page.Reason
+		if data.Reason == "" {
+			data.Reason = s.text.DefaultReason
+		}
+	}
+	data.Button = s.wake.Button
+	if s.wake.Button || s.wake.OnVisit {
+		data.Token = s.token()
+	}
+	data.Runtime = s.runtime(data)
+	return data
+}
+
+// runtime links the stylesheet and the script that asks for the wake and
+// follows the progress, with the strings it shows, as one JSON document.
+// encoding/json escapes <, > and &: the document cannot close its <script>.
+func (s *Server) runtime(d pageData) template.HTML {
+	cfg := map[string]string{
+		"visit": strconv.FormatBool(d.Visit), "showEta": strconv.FormatBool(d.ShowETA),
+		"tStarting": d.T.Starting, "tMachines": d.T.Machines, "tApp": d.T.App, "tEta": d.T.ETA,
+		"tSoon": d.T.Soon, "tReady": d.T.Ready, "tSlow": d.T.Slow, "tCap": d.T.Cap,
+		"tError": d.T.Error, "tSleep": d.T.Sleep, "tAsleep": d.T.Asleep,
+	}
+	if d.Visit {
+		cfg["token"] = d.Token
+	}
+	b, _ := json.Marshal(cfg)
+	return template.HTML(`<link rel="stylesheet" href="/_standby/style.css">` +
+		`<script id="standby-config" type="application/json">` + string(b) + `</script>` +
+		`<script src="/_standby/app.js" defer></script>`)
+}
+
+type colors struct{ Primary, Background, Text string }
+
+// pageData is documented for template authors in docs/page-template.md.
 type pageData struct {
 	Lang, Title, Message, Contact string
-	Reason                        string
+	AppName, Reason               string
 	HasLogo, ShowETA, Visit       bool
+	LogoURL                       string
 	Button                        bool
 	Token                         string
 	Setup                         []string
+	Phase                         string
+	Colors                        colors
+	Runtime                       template.HTML
 	T                             texts
 }
 

@@ -146,6 +146,11 @@ func validate(args []string) error {
 	if err != nil {
 		return err
 	}
+	// The page (logo, template) is checked here too: the deploy validates a
+	// configuration before it replaces the one the guardian runs.
+	if _, err := web.New(preview.New(3, time.Second), l.cfg, l.dir); err != nil {
+		return err
+	}
 	fmt.Printf("ok: stack %s, %d machines in %d waves\n", l.m.Stack, len(l.m.IDs()), len(l.m.Waves))
 	if !*live {
 		return nil
@@ -379,6 +384,8 @@ func runPreview(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Edit the template and reload the browser: no restart needed.
+	page.Reload = true
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	srv := newServer(*listen, preview.Handler(ctrl, page.Traffic()))

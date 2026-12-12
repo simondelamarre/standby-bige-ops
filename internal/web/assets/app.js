@@ -1,13 +1,69 @@
 // Asks for the wake, polls the public status and reloads the page once the app is back.
+//
+// A page template (page.template) designs everything else. It may mark its own
+// elements with data-standby="progress" (a <progress> or any element, whose
+// width follows), "status", "eta" and "wake"; it may also listen to the
+// "standby:update" and "standby:progress" events on document, or style
+// html[data-standby-phase] and var(--standby-progress), from 0 to 1.
 (function () {
   "use strict";
   var root = document.getElementById("standby");
-  if (!root) return;
-  var d = root.dataset;
-  var bar = document.getElementById("bar");
-  var statusEl = document.getElementById("status");
-  var etaEl = document.getElementById("eta");
-  var btn = document.getElementById("wake-btn");
+  var cfgEl = document.getElementById("standby-config");
+  var d = null;
+  if (cfgEl) {
+    try {
+      d = JSON.parse(cfgEl.textContent);
+    } catch (e) {
+      d = null;
+    }
+  }
+  if (!d && root) d = root.dataset;
+  if (!d) return;
+  function el(role, id) {
+    return document.querySelector('[data-standby="' + role + '"]') || document.getElementById(id);
+  }
+  var bar = el("progress", "bar");
+  var statusEl = el("status", "status");
+  var etaEl = el("eta", "eta");
+  var btn = el("wake", "wake-btn");
+  var html = document.documentElement;
+  var lastProgress = -1;
+  var lastEta = null;
+
+  function setText(node, text) {
+    if (node) node.textContent = text;
+  }
+
+  // One value from 0 to 100 for every way a template shows progress.
+  function setProgress(value) {
+    if (bar) {
+      if (bar.tagName === "PROGRESS") bar.value = value;
+      else bar.style.width = value + "%";
+    }
+    html.style.setProperty("--standby-progress", String(value / 100));
+    var rounded = Math.round(value * 10) / 10;
+    var eta = etaEl ? etaEl.textContent : "";
+    if (rounded === lastProgress && eta === lastEta) return;
+    lastProgress = rounded;
+    lastEta = eta;
+    emit("standby:progress", { progress: rounded, eta: eta });
+  }
+
+  function emit(name, detail) {
+    try {
+      document.dispatchEvent(new CustomEvent(name, { detail: detail }));
+    } catch (e) {
+      /* very old browser: the built-in elements still update */
+    }
+  }
+
+  function publish(st, text) {
+    html.setAttribute("data-standby-phase", st.phase);
+    emit("standby:update", {
+      phase: st.phase, step: st.step, steps: st.steps, canWake: st.can_wake,
+      etaSeconds: st.eta_seconds || 0, label: text, sleepInSeconds: st.sleep_in_seconds,
+    });
+  }
   var loadedAt = Date.now();
   var DEFAULT_STEP_S = 40;
   var MIN_STEP_S = 20;
@@ -55,8 +111,8 @@
     current = null;
     shown = 0;
     etaEnd = 0;
-    bar.value = 0;
-    etaEl.textContent = "";
+    setText(etaEl, "");
+    setProgress(0);
   }
 
   // The bar fills the finished steps and creeps inside the current one: it keeps
@@ -68,10 +124,11 @@
     var inside = used <= 1 ? 0.85 * used : 0.85 + 0.13 * (1 - 1 / used);
     var target = (100 * Math.min(current.step + inside, current.steps)) / current.steps;
     shown += Math.max(target - shown, 0) * 0.2;
-    bar.value = shown;
-    if (d.showEta !== "true" || !etaEnd) return;
-    var left = Math.ceil((etaEnd - now) / 1000);
-    etaEl.textContent = left > SOON_S ? d.tEta.replace("{s}", duration(left)) : d.tSoon;
+    if (d.showEta === "true" && etaEnd) {
+      var left = Math.ceil((etaEnd - now) / 1000);
+      setText(etaEl, left > SOON_S ? d.tEta.replace("{s}", duration(left)) : d.tSoon);
+    }
+    setProgress(shown);
   }
 
   // Only a page someone is looking at asks for a wake.
@@ -104,7 +161,8 @@
       window.location.reload();
       return;
     }
-    statusEl.textContent = d.tReady;
+    setText(statusEl, d.tReady);
+    html.setAttribute("data-standby-phase", "ready");
     setTimeout(poll, 1000);
   }
 
@@ -123,9 +181,10 @@
         appAnswers = 0;
         if (st.phase === "awake") {
           current = null;
-          bar.value = 100;
-          etaEl.textContent = "";
-          statusEl.textContent = d.tReady;
+          setText(etaEl, "");
+          setProgress(100);
+          setText(statusEl, d.tReady);
+          publish(st, d.tReady);
           // Still our status: the load balancer has not moved visitors to the app yet.
           // Reload in the end anyway, this connection may be the only one left on us.
           awakeAt = awakeAt || Date.now();
@@ -146,7 +205,9 @@
         if (btn) btn.disabled = !st.can_wake || (st.phase !== "asleep" && st.phase !== "failed");
         if (st.phase === "waking" && st.steps > 0) follow(st);
         else stopFollowing();
-        statusEl.textContent = label(st);
+        var text = label(st);
+        setText(statusEl, text);
+        publish(st, text);
         setTimeout(poll, 3000);
       })
       .catch(function (err) {
