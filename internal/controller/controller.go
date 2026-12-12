@@ -3,7 +3,9 @@
 // Rules: inside the schedule window the stack stays up: it is woken when the
 // window opens, and again if it is found stopped (at most every scheduleRetry).
 // Outside it, the stack sleeps once idle_after has passed without traffic, the
-// idle clock starting when the stack came up, by a wake or by hand. A wake starts
+// idle clock starting when the stack came up, by a wake or by hand. A stack left
+// half up (a machine stopped by hand, a wake that failed) is put back to sleep
+// the same way: it would otherwise run, and cost, until the next visit. A wake starts
 // once per visit or schedule and is refused once a cap is reached; caps count
 // days and months in the schedule's time zone.
 package controller
@@ -211,6 +213,8 @@ func (c *Controller) runWake() {
 	now := c.opt.Now()
 	if err != nil {
 		c.phase = Failed
+		// The machines it did start must not run forever: the idle clock starts now.
+		c.readyAt = now
 		c.opt.Log.Error("wake failed", "err", err)
 		return
 	}
@@ -288,14 +292,19 @@ func (c *Controller) Tick(ctx context.Context) {
 		return // the running sequence owns the phase
 	case Failed:
 		if observed == Partial {
-			return // keep the failure visible until the machines settle
+			// Keep the failure visible until the machines settle, but do not
+			// leave the machines it started running outside the window.
+			if !inWindow && c.idleLocked(now) {
+				c.startSleepLocked("idle_after_failure")
+			}
+			return
 		}
 	}
 	if c.phase != observed {
 		c.opt.Log.Info("observed", "phase", observed)
-		if observed == Awake {
-			// Up without a wake of ours (started by hand, guardian restarted):
-			// the idle clock starts now, not at the last traffic seen.
+		if observed == Awake || observed == Partial {
+			// Up without a wake of ours (started by hand, guardian restarted),
+			// or half up: the idle clock starts now, not at the last traffic seen.
 			c.readyAt = now
 		}
 	}
@@ -308,7 +317,13 @@ func (c *Controller) Tick(ctx context.Context) {
 			if ok, _ := c.canWakeLocked(now); ok {
 				c.scheduleWakeAt = now
 				c.startWakeLocked("schedule")
+				return
 			}
+		}
+		// Half a stack serves nobody: visitors already get the waiting page, and
+		// the activity probe is usually down with the app VM. Put the rest to sleep.
+		if c.phase == Partial && !inWindow && c.idleLocked(now) {
+			c.startSleepLocked("idle_partial")
 		}
 	case Awake:
 		if c.opt.Activity != nil && activityErr != nil {
@@ -327,21 +342,27 @@ func (c *Controller) Tick(ctx context.Context) {
 			c.opt.Log.Warn("activity probe unreachable, staying awake", "err", activityErr)
 			return
 		}
-		since := c.lastActivity
-		if c.readyAt.After(since) {
-			since = c.readyAt
-		}
-		if since.IsZero() {
-			// The guardian restarted while the stack was up: start the idle clock now.
-			c.lastActivity = now
-			return
-		}
-		if now.Sub(since) >= c.opt.Config.IdleAfter.Duration {
+		if c.idleLocked(now) {
 			c.startSleepLocked("idle")
 		} else if c.opt.Store.AwakeHours(c.local(now)) >= float64(c.opt.Config.Caps.AwakeHoursPerMonth) {
 			c.startSleepLocked("cap_reached")
 		}
 	}
+}
+
+// idleLocked reports whether idle_after has passed since the last traffic, or
+// since the idle clock started if that is later.
+func (c *Controller) idleLocked(now time.Time) bool {
+	since := c.lastActivity
+	if c.readyAt.After(since) {
+		since = c.readyAt
+	}
+	if since.IsZero() {
+		// The guardian restarted while the stack was up: start the idle clock now.
+		c.lastActivity = now
+		return false
+	}
+	return now.Sub(since) >= c.opt.Config.IdleAfter.Duration
 }
 
 // Wait blocks until running sequences finish.
