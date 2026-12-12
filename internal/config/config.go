@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/simondelamarre/standby-bige-ops/internal/driver/ovh"
 	"github.com/simondelamarre/standby-bige-ops/internal/schedule"
@@ -116,6 +117,9 @@ type Page struct {
 	// Reason explains why the app sleeps; empty uses the built-in text.
 	Reason     string `json:"reason,omitempty"`
 	ShowReason bool   `json:"show_reason"`
+	// Template is an HTML file, next to the configuration, that replaces the
+	// built-in page. It is a Go html/template: see docs/page-template.md.
+	Template string `json:"template,omitempty"`
 }
 
 // Default returns the configuration used for every field the file leaves out.
@@ -268,11 +272,18 @@ func (c *Config) Validate() error {
 	if p.Lang != "fr" && p.Lang != "en" {
 		add("page.lang must be fr or en")
 	}
-	if len(p.Title) > 80 || len(p.Message) > 500 {
-		add("page.title is limited to 80 characters and page.message to 500")
+	// Limits count characters, not bytes: "é" or "’" is one character.
+	for _, f := range []struct {
+		name  string
+		value string
+		max   int
+	}{{"title", p.Title, 80}, {"message", p.Message, 500}, {"app_name", p.AppName, 60}, {"reason", p.Reason, 300}} {
+		if n := utf8.RuneCountInString(f.value); n > f.max {
+			add("page.%s is limited to %d characters, got %d", f.name, f.max, n)
+		}
 	}
-	if len(p.AppName) > 60 || len(p.Reason) > 300 {
-		add("page.app_name is limited to 60 characters and page.reason to 300")
+	if p.Template != "" && (strings.Contains(p.Template, "..") || !strings.HasSuffix(p.Template, ".html")) {
+		add("page.template must be an .html file next to the configuration")
 	}
 	if p.Contact != "" && !strings.HasPrefix(p.Contact, "https://") && !strings.HasPrefix(p.Contact, "mailto:") {
 		add("page.contact must start with https:// or mailto:")
