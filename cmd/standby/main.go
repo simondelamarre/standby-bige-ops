@@ -207,6 +207,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	page.Log = log
 	servers := []*http.Server{
 		newServer(l.cfg.Listen, page.Traffic()),
 		newServer(l.cfg.HealthListen, web.Health(ctrl)),

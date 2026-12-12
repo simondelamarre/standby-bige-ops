@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/simondelamarre/standby-bige-ops/internal/controller"
+	"github.com/simondelamarre/standby-bige-ops/internal/store"
 )
 
 // Controller pretends to wake a stack in Steps steps over Wake.
@@ -44,6 +45,9 @@ func (c *Controller) Status() controller.Status {
 	st.ETASeconds = int((c.Wake - elapsed).Seconds()) + 1
 	return st
 }
+
+// RequestWakeFrom ignores who asked: the preview keeps no history.
+func (c *Controller) RequestWakeFrom(reason string, _ store.Wake) bool { return c.RequestWake(reason) }
 
 func (c *Controller) RequestWake(string) bool {
 	c.mu.Lock()

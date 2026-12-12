@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -23,6 +24,8 @@ import (
 
 	"github.com/simondelamarre/standby-bige-ops/internal/config"
 	"github.com/simondelamarre/standby-bige-ops/internal/controller"
+	"github.com/simondelamarre/standby-bige-ops/internal/store"
+	"github.com/simondelamarre/standby-bige-ops/internal/tap"
 )
 
 //go:embed assets/page.html assets/app.js
@@ -44,6 +47,8 @@ const (
 type Controller interface {
 	Status() controller.Status
 	RequestWake(reason string) bool
+	// RequestWakeFrom also keeps who asked, so an unexpected wake can be traced.
+	RequestWakeFrom(reason string, who store.Wake) bool
 	Healthy() bool
 }
 
@@ -65,6 +70,8 @@ type Server struct {
 	customPath string
 	// Reload reads the template again at every visit: for `standby preview`.
 	Reload bool
+	// Log receives one line per wake request, with who sent it; nil logs nothing.
+	Log *slog.Logger
 }
 
 // New prepares the page. logoDir resolves a relative page.logo path.
@@ -282,10 +289,11 @@ func (s *Server) wakeButton(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := r.ParseForm(); err != nil || !s.validToken(r.PostForm.Get("token")) {
+		s.logWake(r, "button", false, "expired page")
 		http.Error(w, "expired page, reload it", http.StatusForbidden)
 		return
 	}
-	s.ctrl.RequestWake("button")
+	s.logWake(r, "button", s.ctrl.RequestWakeFrom("button", wakeFrom(r)), "")
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -297,11 +305,31 @@ func (s *Server) wakeVisit(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
 	if err := r.ParseForm(); err != nil || !s.validToken(r.PostForm.Get("token")) {
+		s.logWake(r, "visit", false, "expired page")
 		http.Error(w, "expired page, reload it", http.StatusForbidden)
 		return
 	}
-	s.ctrl.RequestWake("visit")
+	s.logWake(r, "visit", s.ctrl.RequestWakeFrom("visit", wakeFrom(r)), "")
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// wakeFrom is who sent a wake request, as the load balancer passed it on.
+func wakeFrom(r *http.Request) store.Wake {
+	v := tap.DescribeRequest(r)
+	return store.Wake{Host: v.Host, UserAgent: v.UserAgent, Client: v.Client, Referer: v.Referer}
+}
+
+// logWake says who asked for a wake and whether it started one: an already
+// awake stack or a reached cap starts nothing.
+func (s *Server) logWake(r *http.Request, reason string, started bool, refused string) {
+	if s.Log == nil {
+		return
+	}
+	attrs := []any{"reason", reason, "started", started}
+	if refused != "" {
+		attrs = append(attrs, "refused", refused)
+	}
+	s.Log.Info("wake requested", append(attrs, tap.DescribeRequest(r).LogAttrs()...)...)
 }
 
 // token is a timestamp signed with a per-process key, valid tokenTTL.
