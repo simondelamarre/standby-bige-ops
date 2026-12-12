@@ -143,9 +143,12 @@ the next visit (or on a click, if you prefer the button).
 - `wake.on_visit: false, wake.button: true` — visitors click "Start".
 - `page.show_setup: true` — the waiting page and the status show these
   settings and the time left before the pause.
-- `wake.schedule: true` — the stack wakes when a range opens (8:00, 14:00),
-  and again if it is found stopped inside a range (at most every 10 minutes,
-  so a failing wake does not use up the daily cap).
+- `wake.schedule: true` — the stack wakes when a range opens (8:00, 14:00).
+  If that wake does not bring it up, it is tried again every 10 minutes (so a
+  failing wake does not use up the daily cap). Once the stack has been up in
+  a range, stopping it there is a pause on purpose: the schedule leaves it
+  stopped until the next range opens or a visit wakes it, guardian restarts
+  included. Adjacent ranges (8:00-14:00, 14:00-18:00) are one opening.
 - No `schedule` at all — on demand only, for a staging for instance.
 
 Caps count days and months in the schedule's time zone (UTC without one).
