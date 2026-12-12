@@ -25,12 +25,19 @@ const maxField = 200
 
 // Describe returns the Visitor of a proxied request.
 func (t *Tap) Describe(req *http.Request) Visitor {
+	v := DescribeRequest(req)
+	v.Cookie = t.cookieKind(req)
+	return v
+}
+
+// DescribeRequest is the Visitor of any request that came through the load
+// balancer, without the cookie kind: the guardian uses it for wake requests.
+func DescribeRequest(req *http.Request) Visitor {
 	return Visitor{
 		Host:      clip(req.Host),
 		UserAgent: clip(req.UserAgent()),
 		Client:    MaskClient(clientAddress(req)),
 		Referer:   refererOrigin(req.Referer()),
-		Cookie:    t.cookieKind(req),
 	}
 }
 
