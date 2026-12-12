@@ -353,3 +353,21 @@ func TestAFailedWakeGoesBackToSleepOutsideTheWindow(t *testing.T) {
 	r.tick()
 	r.waitPhase(t, Asleep)
 }
+
+// Every wake started is kept with its reason and, for a visit, who sent it.
+func TestAWakeIsKeptWithWhoAskedForIt(t *testing.T) {
+	r := newRig(t, nil, nil)
+	who := store.Wake{UserAgent: "Mozilla/5.0", Client: "203.0.113.0/24", Host: "app.example.com"}
+	if !r.ctrl.RequestWakeFrom("visit", who) {
+		t.Fatal("visit refused")
+	}
+	r.waitPhase(t, Awake)
+	wakes := r.ctrl.opt.Store.Wakes
+	if len(wakes) != 1 {
+		t.Fatalf("wakes %+v", wakes)
+	}
+	got := wakes[0]
+	if got.Reason != "visit" || got.UserAgent != "Mozilla/5.0" || got.Client != "203.0.113.0/24" || got.At.IsZero() {
+		t.Fatalf("kept %+v", got)
+	}
+}

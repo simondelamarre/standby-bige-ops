@@ -176,6 +176,12 @@ func (c *Controller) canWakeLocked(now time.Time) (bool, string) {
 // RequestWake starts a wake unless one is running, the stack is up or a cap is
 // reached. It reports whether this call started the wake.
 func (c *Controller) RequestWake(reason string) bool {
+	return c.RequestWakeFrom(reason, store.Wake{})
+}
+
+// RequestWakeFrom is RequestWake for a request whose sender is known: the wake
+// history keeps who asked, so a wake nobody expected can be traced.
+func (c *Controller) RequestWakeFrom(reason string, who store.Wake) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch c.phase {
@@ -185,12 +191,14 @@ func (c *Controller) RequestWake(reason string) bool {
 	if ok, _ := c.canWakeLocked(c.opt.Now()); !ok {
 		return false
 	}
-	c.startWakeLocked(reason)
+	c.startWakeLocked(reason, who)
 	return true
 }
 
-func (c *Controller) startWakeLocked(reason string) {
+func (c *Controller) startWakeLocked(reason string, who store.Wake) {
 	now := c.opt.Now()
+	who.At, who.Reason = now.UTC(), reason
+	c.opt.Store.AddWake(who)
 	c.phase = Waking
 	c.wakeStart = now
 	c.progress = sequencer.Progress{Steps: len(c.opt.Manifest.Waves) + 1}
@@ -316,7 +324,7 @@ func (c *Controller) Tick(ctx context.Context) {
 		if inWindow && retry && c.opt.Config.Wake.Schedule {
 			if ok, _ := c.canWakeLocked(now); ok {
 				c.scheduleWakeAt = now
-				c.startWakeLocked("schedule")
+				c.startWakeLocked("schedule", store.Wake{})
 				return
 			}
 		}
