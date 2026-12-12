@@ -38,6 +38,10 @@ type Data struct {
 	WakesToday    int       `json:"wakes_today"`
 	Month         string    `json:"month"`
 	AwakeSeconds  float64   `json:"awake_seconds"`
+	// WindowAwakeAt is the last time the stack was seen awake inside an awake
+	// range. A stack stopped later in the same opening was paused on purpose:
+	// the schedule does not start it again, even after a guardian restart.
+	WindowAwakeAt time.Time `json:"window_awake_at"`
 	// Wakes are the last wakes, oldest first. The file survives the guardian
 	// container, unlike its log.
 	Wakes []Wake `json:"wakes,omitempty"`

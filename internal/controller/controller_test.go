@@ -236,8 +236,10 @@ func TestStatusHidesSetupByDefault(t *testing.T) {
 	}
 }
 
-func TestWakesAgainInsideTheWindowWhenFoundStopped(t *testing.T) {
-	window, err := schedule.Parse("UTC", []string{"sat"}, []string{"12:30-18:00"})
+// A stack paused inside a range stays paused: the schedule wakes it when a
+// range opens, not every time it finds it stopped.
+func TestAPauseInsideTheWindowHoldsUntilTheNextRange(t *testing.T) {
+	window, err := schedule.Parse("UTC", []string{"sat"}, []string{"12:30-13:00", "13:00-13:30", "14:00-18:00"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,11 +247,48 @@ func TestWakesAgainInsideTheWindowWhenFoundStopped(t *testing.T) {
 	r.clock.Add(31 * time.Minute)
 	r.tick() // 12:31, the window opens
 	r.waitPhase(t, Awake)
-	// Someone stops the machines in the middle of the window.
+	// Someone pauses the machines in the middle of the window.
 	r.fake.Stop(context.Background(), []string{"db", "app"})
+	for _, step := range []time.Duration{time.Minute, 11 * time.Minute, 30 * time.Minute} {
+		r.clock.Add(step)
+		r.tick() // 12:32, 12:43, then 13:13 across adjacent ranges
+		if phase := r.ctrl.Status().Phase; phase != Asleep {
+			t.Fatalf("%s: phase %s, the pause was undone", r.clock.Now().Format("15:04"), phase)
+		}
+	}
+	// The guardian is restarted (an apply): the pause still holds.
+	r.ctrl = New(context.Background(), r.ctrl.opt)
+	r.clock.Add(5 * time.Minute)
+	r.tick() // 13:18
+	if phase := r.ctrl.Status().Phase; phase != Asleep {
+		t.Fatalf("phase %s after a guardian restart", phase)
+	}
+	r.clock.Add(43 * time.Minute)
+	r.tick() // 14:01, the next range opens
+	r.waitPhase(t, Awake)
+}
+
+type failingStart struct{ *drivertest.Fake }
+
+func (failingStart) Start(context.Context, []string) error { return errors.New("quota exceeded") }
+
+// A scheduled wake that did not bring the stack up is tried again, spaced out.
+func TestAScheduledWakeThatFailsIsTriedAgain(t *testing.T) {
+	window, err := schedule.Parse("UTC", []string{"sat"}, []string{"12:30-18:00"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, nil, window)
+	r.ctrl.opt.Seq.Driver = failingStart{r.fake}
+	r.clock.Add(31 * time.Minute)
+	r.tick() // 12:31, the window opens, the wake fails
+	r.waitPhase(t, Failed)
+	r.ctrl.opt.Seq.Driver = r.fake
 	r.clock.Add(time.Minute)
 	r.tick()
-	r.waitPhase(t, Asleep) // too soon after the last schedule wake
+	if phase := r.ctrl.Status().Phase; phase != Asleep {
+		t.Fatalf("phase %s, retried too soon", phase)
+	}
 	r.clock.Add(10 * time.Minute)
 	r.tick()
 	r.waitPhase(t, Awake)
