@@ -313,7 +313,7 @@ func runTap(args []string) error {
 	servers := []*http.Server{srv}
 	if *proxyListen != "" {
 		target, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", *port))
-		servers = append(servers, newServer(*proxyListen, t.Proxy(target, rules)))
+		servers = append(servers, newProxyServer(*proxyListen, t.Proxy(target, rules)))
 	}
 	errc := make(chan error, len(servers))
 	for _, server := range servers {
@@ -416,6 +416,16 @@ func newServer(addr string, h http.Handler) *http.Server {
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
+}
+
+// newProxyServer relays the application: its streams (server-sent events,
+// WebSockets) and uploads last as long as the application needs, so the
+// relay only bounds the request headers and idle keep-alive connections.
+func newProxyServer(addr string, h http.Handler) *http.Server {
+	srv := newServer(addr, h)
+	srv.ReadTimeout = 0
+	srv.WriteTimeout = 0
+	return srv
 }
 
 func shutdown(servers []*http.Server) {
