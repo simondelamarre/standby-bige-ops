@@ -33,7 +33,7 @@ trust boundary.
 | Stolen guardian key | Least privilege (read, start, stop, tag). Worst case: an attacker can stop or start machines of the account, not read data nor delete anything. Keys expire and are rotated at each deploy. Whether the provider can restrict the key to specific machines is checked per driver. |
 | XSS through the customised page | Fixed template, every value escaped by `html/template`, colours validated as `#rrggbb`, contact limited to `https:` and `mailto:`, no user JavaScript, strict CSP (`default-src 'none'`). |
 | Script in a custom SVG logo | The logo is served with `Content-Security-Policy: sandbox` and `nosniff`; size limited to 64 KiB; PNG or SVG only. |
-| Slow or oversized requests | Read, write and idle timeouts, 16 KiB headers, 4 KiB form bodies. |
+| Slow or oversized requests | Read, write and idle timeouts, 16 KiB headers, 4 KiB form bodies. The tap relay in front of the application only bounds request headers and idle connections: application streams (server-sent events, WebSockets) and uploads stay open as long as the application keeps them, and the application enforces its own limits. |
 | Information leak in status | Status only exposes phase, step, step count, estimate and whether a wake is allowed. |
 | Database damage on sleep | Databases are stopped gracefully by the provider stop action; the bige-ops data containers have a 60 s stop timeout. Machines are never force-stopped. |
 | Guardian down | The stack keeps serving when awake (the guardian is out of the path). When asleep, the operator can always resume from bige-ops with their own rights. |

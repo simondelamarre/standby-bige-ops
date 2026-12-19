@@ -57,3 +57,18 @@ func TestAnonymousLoggerSummarisesScannerBursts(t *testing.T) {
 		t.Fatalf("full client address logged:\n%s", out)
 	}
 }
+
+// The relay carries server-sent events, WebSockets and uploads: a write or
+// read deadline would cut them, as the 15 s write deadline cut chat streams.
+func TestProxyServerKeepsLongStreamsOpen(t *testing.T) {
+	srv := newProxyServer(":0", nil)
+	if srv.ReadTimeout != 0 || srv.WriteTimeout != 0 {
+		t.Fatalf("relay deadlines read=%v write=%v; want none", srv.ReadTimeout, srv.WriteTimeout)
+	}
+	if srv.ReadHeaderTimeout == 0 || srv.IdleTimeout == 0 {
+		t.Fatalf("relay must still bound headers and idle connections: %+v", srv)
+	}
+	if health := newServer(":0", nil); health.WriteTimeout == 0 {
+		t.Fatal("health and page servers keep their write deadline")
+	}
+}
