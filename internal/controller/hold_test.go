@@ -33,7 +33,7 @@ func TestADeployHoldTakesVisitorsOnlyWhileTheAppIsDown(t *testing.T) {
 	if r.ctrl.Healthy() {
 		t.Fatal("held, app serving: the guardian must stay out of the rotation")
 	}
-	if st := r.ctrl.Status(); st.Phase != Awake || !st.Held || st.CanWake {
+	if st := r.ctrl.Status(); st.Phase != Awake || !st.Held || st.CanWake || st.SleepInSeconds != nil {
 		t.Fatalf("held, app serving: %+v", st)
 	}
 	serving.Store(false) // the deploy replaces the app container

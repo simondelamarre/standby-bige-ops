@@ -151,7 +151,8 @@ func (c *Controller) Status() Status {
 		st.Reason = "error"
 	}
 	if held {
-		st.Held, st.CanWake, st.Reason = true, false, "updating"
+		// No countdown to a sleep that will not come while the deploy runs.
+		st.Held, st.CanWake, st.Reason, st.SleepInSeconds = true, false, "updating", nil
 		if down {
 			st.Phase, st.Step, st.Steps, st.ETASeconds = Updating, 0, 0, 0
 		}
