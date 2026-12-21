@@ -38,6 +38,9 @@ const (
 	Sleeping Phase = "sleeping"
 	Partial  Phase = "partial"
 	Failed   Phase = "failed"
+	// Updating: a deploy holds the guardian and the app does not answer; the
+	// guardian takes the visitors until the new version serves.
+	Updating Phase = "updating"
 )
 
 // Status is public: it must never carry machine ids, addresses or error text.
@@ -48,6 +51,8 @@ type Status struct {
 	ETASeconds int    `json:"eta_seconds,omitempty"`
 	CanWake    bool   `json:"can_wake"`
 	Reason     string `json:"reason,omitempty"`
+	// Held: a deploy holds the guardian (see hold.go).
+	Held bool `json:"held,omitempty"`
 	// Only with page.show_setup.
 	SleepInSeconds *int   `json:"sleep_in_seconds,omitempty"`
 	Setup          *Setup `json:"setup,omitempty"`
@@ -71,8 +76,12 @@ type Options struct {
 	Store    *store.Store
 	// Activity returns the last moment traffic reached the app; nil without a tap.
 	Activity func(context.Context) (time.Time, error)
-	Now      func() time.Time
-	Log      *slog.Logger
+	// HoldFile holds the Unix time a deploy hold ends; empty: no hold.
+	HoldFile string
+	// AppServing asks the app's health checks; nil: the app is taken as serving.
+	AppServing func(context.Context) bool
+	Now        func() time.Time
+	Log        *slog.Logger
 }
 
 type Controller struct {
@@ -91,6 +100,11 @@ type Controller struct {
 	inWindow     bool
 	// Last wake started by the schedule.
 	scheduleWakeAt time.Time
+	holding        bool // the last tick saw a deploy hold
+
+	appMu        sync.Mutex
+	appCheckedAt time.Time
+	appDownSeen  bool
 }
 
 // New returns a controller; ctx bounds the wake and sleep sequences it starts.
@@ -107,15 +121,21 @@ func New(ctx context.Context, opt Options) *Controller {
 // Healthy tells the load balancer whether to send visitors to the guardian:
 // yes whenever the app is not fully up, no while it serves.
 func (c *Controller) Healthy() bool {
+	if now := c.opt.Now(); c.held(now) {
+		// A deploy replaces the app: take the visitors whenever it does not answer.
+		return c.appDown(now)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.phase != Awake && c.phase != Unknown
 }
 
 func (c *Controller) Status() Status {
+	now := c.opt.Now()
+	held := c.held(now)
+	down := held && c.appDown(now)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	now := c.opt.Now()
 	st := Status{Phase: c.phase, Step: c.progress.Step, Steps: c.progress.Steps}
 	if c.phase == Waking {
 		if median, ok := c.opt.Store.MedianResume(); ok {
@@ -129,6 +149,13 @@ func (c *Controller) Status() Status {
 	st.CanWake, st.Reason = c.canWakeLocked(now)
 	if c.phase == Failed {
 		st.Reason = "error"
+	}
+	if held {
+		// No countdown to a sleep that will not come while the deploy runs.
+		st.Held, st.CanWake, st.Reason, st.SleepInSeconds = true, false, "updating", nil
+		if down {
+			st.Phase, st.Step, st.Steps, st.ETASeconds = Updating, 0, 0, 0
+		}
 	}
 	cfg := c.opt.Config
 	if cfg.Page.ShowSetup {
@@ -182,6 +209,9 @@ func (c *Controller) RequestWake(reason string) bool {
 // RequestWakeFrom is RequestWake for a request whose sender is known: the wake
 // history keeps who asked, so a wake nobody expected can be traced.
 func (c *Controller) RequestWakeFrom(reason string, who store.Wake) bool {
+	if c.held(c.opt.Now()) {
+		return false // the stack is being deployed: its machines are up
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch c.phase {
@@ -298,6 +328,7 @@ func (c *Controller) Tick(ctx context.Context) {
 		c.lastActivity = activity
 		c.opt.Log.Info("activity observed", "at", activity.UTC().Format(time.RFC3339))
 	}
+	held := c.held(now)
 	inWindow := c.opt.Window != nil && c.opt.Window.Contains(now)
 	windowOpened := inWindow && !c.inWindow
 	c.inWindow = inWindow
@@ -310,7 +341,7 @@ func (c *Controller) Tick(ctx context.Context) {
 		if observed == Partial {
 			// Keep the failure visible until the machines settle, but do not
 			// leave the machines it started running outside the window.
-			if !inWindow && c.idleLocked(now) {
+			if !held && !inWindow && c.idleLocked(now) {
 				c.startSleepLocked("idle_after_failure")
 			}
 			return
@@ -328,6 +359,20 @@ func (c *Controller) Tick(ctx context.Context) {
 
 	if c.phase == Awake {
 		c.markWindowAwakeLocked(now)
+	}
+	if held {
+		// A deploy runs: no sleep and no wake until it releases the hold.
+		if !c.holding {
+			c.opt.Log.Info("held by a deploy: no sleep, no wake")
+		}
+		c.holding = true
+		return
+	}
+	if c.holding {
+		// The deploy may have taken longer than idle_after: count from now.
+		c.holding = false
+		c.readyAt = now
+		c.opt.Log.Info("deploy hold released, idle clock restarted")
 	}
 
 	switch c.phase {

@@ -391,7 +391,11 @@ func (s *Server) data(st controller.Status) pageData {
 			data.Message = fmt.Sprintf(s.text.NamedMessage, name)
 		}
 	}
-	if s.page.ShowReason {
+	if st.Phase == controller.Updating {
+		// Not a wake: say the service is being updated, whatever the page says about sleeping.
+		data.Title, data.Message = s.text.UpdatingTitle, s.text.UpdatingMessage
+	}
+	if s.page.ShowReason && st.Phase != controller.Updating {
 		data.Reason = s.page.Reason
 		if data.Reason == "" {
 			data.Reason = s.text.DefaultReason
@@ -413,7 +417,7 @@ func (s *Server) runtime(d pageData) template.HTML {
 		"visit": strconv.FormatBool(d.Visit), "showEta": strconv.FormatBool(d.ShowETA),
 		"tStarting": d.T.Starting, "tMachines": d.T.Machines, "tApp": d.T.App, "tEta": d.T.ETA,
 		"tSoon": d.T.Soon, "tReady": d.T.Ready, "tSlow": d.T.Slow, "tCap": d.T.Cap,
-		"tError": d.T.Error, "tSleep": d.T.Sleep, "tAsleep": d.T.Asleep,
+		"tError": d.T.Error, "tSleep": d.T.Sleep, "tAsleep": d.T.Asleep, "tUpdating": d.T.Updating,
 	}
 	if d.Visit {
 		cfg["token"] = d.Token

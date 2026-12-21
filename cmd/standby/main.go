@@ -183,7 +183,8 @@ func run(args []string) error {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	st, err := store.Open(resolve(l.dir, l.cfg.State))
+	statePath := resolve(l.dir, l.cfg.State)
+	st, err := store.Open(statePath)
 	if err != nil {
 		return err
 	}
@@ -202,6 +203,8 @@ func run(args []string) error {
 	ctrl := controller.New(ctx, controller.Options{
 		Config: l.cfg, Manifest: l.m, Seq: seq, Window: l.window, Store: st,
 		Activity: tap.Clients(l.cfg.Tap.All()), Log: log,
+		// A deploy holds the guardian by writing this file next to its state.
+		HoldFile: filepath.Join(filepath.Dir(statePath), "hold-until"), AppServing: tap.Serving(l.cfg.Tap.All()),
 	})
 	page, err := web.New(ctrl, l.cfg, l.dir)
 	if err != nil {

@@ -404,3 +404,31 @@ func TestWatchRecognisesARealRefusedPort(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestServingAsksTheHealthNextToEachActivityProbe(t *testing.T) {
+	var asked []string
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer down.Close()
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+	}))
+	defer up.Close()
+
+	if Serving(nil) != nil {
+		t.Fatal("no tap: nothing to ask")
+	}
+	if Serving([]string{down.URL + "/activity"})(context.Background()) {
+		t.Fatal("an app whose health fails is serving")
+	}
+	if !Serving([]string{down.URL + "/activity", up.URL + "/activity"})(context.Background()) {
+		t.Fatal("one machine of the app serves: the app serves")
+	}
+	for _, p := range asked {
+		if p != "/health" {
+			t.Fatalf("asked %s, want /health", p)
+		}
+	}
+}

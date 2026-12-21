@@ -83,6 +83,7 @@
   }
 
   function label(st) {
+    if (st.phase === "updating") return d.tUpdating || d.tStarting;
     if (st.phase === "failed") return d.tError;
     if (st.phase === "sleeping") return d.tSleep;
     if (st.phase === "asleep" && st.can_wake) return d.tAsleep;

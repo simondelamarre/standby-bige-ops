@@ -41,7 +41,7 @@ and reloads the page once the app is back. Without it a visit wakes nothing.
 | `.Setup` | Lines describing the schedule and idle rule, with `show_setup` |
 | `.ShowETA` | `page.show_eta` |
 | `.Button`, `.Token` | The Start button is enabled; the token its form posts to `/_standby/wake` |
-| `.Phase` | Phase when the page was served: `asleep`, `waking`, `sleeping`, `partial`, `failed` |
+| `.Phase` | Phase when the page was served: `asleep`, `waking`, `sleeping`, `partial`, `failed`, `updating` (a deploy replaces the app) |
 | `.T.*` | Built-in texts in the page language: `.T.Starting`, `.T.Button`, `.T.Contact`, `.T.SetupTitle`… |
 
 ## Hooks
@@ -59,7 +59,7 @@ built-in ids:
 For any other design, without a single hook:
 
 - `html[data-standby-phase]` is `asleep`, `waking`, `sleeping`, `partial`,
-  `failed`, `awake`, then `ready` once the app answers;
+  `failed`, `updating`, `awake`, then `ready` once the app answers;
 - `var(--standby-progress)` goes from 0 to 1 on `<html>`;
 - `standby:update` is dispatched on `document` at every status, with
   `detail = {phase, step, steps, canWake, etaSeconds, label, sleepInSeconds}`;

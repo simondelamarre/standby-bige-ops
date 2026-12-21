@@ -16,13 +16,14 @@
   data-t-starting="{{.T.Starting}}" data-t-machines="{{.T.Machines}}" data-t-app="{{.T.App}}"
   data-t-eta="{{.T.ETA}}" data-t-soon="{{.T.Soon}}"
   data-t-ready="{{.T.Ready}}" data-t-slow="{{.T.Slow}}" data-t-cap="{{.T.Cap}}"
-  data-t-error="{{.T.Error}}" data-t-sleep="{{.T.Sleep}}" data-t-asleep="{{.T.Asleep}}">
+  data-t-error="{{.T.Error}}" data-t-sleep="{{.T.Sleep}}" data-t-asleep="{{.T.Asleep}}"
+  data-t-updating="{{.T.Updating}}">
   {{if .HasLogo}}<img class="logo" src="/_standby/logo" alt="">{{end}}
   <h1>{{.Title}}</h1>
   <p class="message">{{.Message}}</p>
   {{if .Reason}}<p class="reason"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19c0-9 6-14 15-15-1 9-6 15-15 15z"/><path d="M5 19c3-4 6-7 10-9"/></svg><span>{{.Reason}}</span></p>{{end}}
   <progress id="bar" max="100" value="0" aria-label="{{.T.Progress}}"></progress>
-  <p id="status" class="status" role="status" aria-live="polite">{{if .Visit}}{{.T.Starting}}{{else}}{{.T.Asleep}}{{end}}</p>
+  <p id="status" class="status" role="status" aria-live="polite">{{if eq .Phase "updating"}}{{.T.Updating}}{{else if .Visit}}{{.T.Starting}}{{else}}{{.T.Asleep}}{{end}}</p>
   <p id="eta" class="eta"></p>
   {{if .Button}}<form method="post" action="/_standby/wake"><input type="hidden" name="token" value="{{.Token}}"><button id="wake-btn" type="submit">{{.T.Button}}</button></form>{{end}}
   {{if .Setup}}<section class="setup" aria-labelledby="setup-title"><h2 id="setup-title">{{.T.SetupTitle}}</h2><ul>{{range .Setup}}<li>{{.}}</li>{{end}}</ul></section>{{end}}
