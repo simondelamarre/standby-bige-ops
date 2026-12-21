@@ -454,3 +454,17 @@ func TestARefusedWakeRequestIsLoggedToo(t *testing.T) {
 		t.Fatalf("log %q", out.String())
 	}
 }
+
+func TestADeployShowsAnUpdatePageNotAWake(t *testing.T) {
+	s, ctrl := newServer(t, func(c *config.Config) { c.Page.AppName = "TenderCrunch" })
+	ctrl.status = controller.Status{Phase: controller.Updating, Held: true, Reason: "updating"}
+	body := get(s.Traffic(), "/", "text/html").Body.String()
+	for _, want := range []string{"<h1>Mise à jour en cours</h1>", "nouvelle version", `data-t-updating="Mise à jour en cours`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %s in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "rallume") {
+		t.Fatalf("an update is announced as a wake:\n%s", body)
+	}
+}
