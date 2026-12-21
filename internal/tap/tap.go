@@ -429,6 +429,44 @@ func Clients(urls []string) func(context.Context) (time.Time, error) {
 	}
 }
 
+// Serving asks the health check of every tap (its /health, next to the
+// /activity in urls): the app serves if one of them answers. The tap's health
+// asks the app over loopback; nil without a tap.
+func Serving(urls []string) func(context.Context) bool {
+	if len(urls) == 0 {
+		return nil
+	}
+	c := &http.Client{Timeout: 2 * time.Second}
+	health := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		u, err := url.Parse(raw)
+		if err != nil {
+			continue
+		}
+		u.Path = path.Join(path.Dir(u.Path), "health")
+		u.RawQuery = ""
+		health = append(health, u.String())
+	}
+	return func(ctx context.Context) bool {
+		for _, h := range health {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, h, nil)
+			if err != nil {
+				continue
+			}
+			resp, err := c.Do(req)
+			if err != nil {
+				continue
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				return true
+			}
+		}
+		return false
+	}
+}
+
 // Client returns the guardian side: the last moment traffic reached the app.
 func Client(url string) func(context.Context) (time.Time, error) {
 	c := &http.Client{Timeout: 3 * time.Second}
