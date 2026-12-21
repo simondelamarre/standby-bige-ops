@@ -20,7 +20,8 @@
         "awake",
         "sleeping",
         "partial",
-        "failed"
+        "failed",
+        "updating"
       ]
     },
     "step": {
@@ -41,8 +42,13 @@
     "reason": {
       "enum": [
         "cap_reached",
-        "error"
+        "error",
+        "updating"
       ]
+    },
+    "held": {
+      "type": "boolean",
+      "description": "A deploy holds the guardian: no sleep, no wake; it takes the visitors only while the app fails its health check (phase updating)."
     },
     "sleep_in_seconds": {
       "type": "integer",

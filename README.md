@@ -321,6 +321,16 @@ every 3 seconds and reloads once the app is ready. Without JavaScript it
 reloads every 60 seconds. `/robots.txt`, `/favicon.ico` and `/.well-known/*`
 never wake the stack.
 
+### During a deploy
+
+A deploy holds the guardian instead of stopping it: it writes the Unix time
+the hold ends to `hold-until`, next to the state file, and removes it when
+done. While held, the guardian neither sleeps nor wakes the stack, and it
+reports healthy only while the app fails the tap's `/health`: the load
+balancer sends visitors to an "update in progress" page (phase `updating`)
+for the seconds the container is replaced, never to an error. The end time
+bounds a deploy that died without removing the file.
+
 ## Security
 
 Read [`THREAT_MODEL.md`](THREAT_MODEL.md) and [`PERMISSIONS.md`](PERMISSIONS.md)
